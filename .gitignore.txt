@@ -1,0 +1,18 @@
+# Ambiente Virtual
+venv/
+.venv/
+
+# Banco de dados local
+*.db
+*.sqlite3
+
+# Arquivos temporários do Python
+__pycache__/
+*.py[cod]
+
+# Arquivos de configuração do VS Code / IDEs
+.vscode/
+.idea/
+
+# Variáveis de ambiente
+.env
