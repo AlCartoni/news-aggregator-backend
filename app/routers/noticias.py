@@ -35,10 +35,10 @@ def buscar_noticia(id: int, db: Session = Depends(get_db)):
     return noticia
 
 @router.post("/noticias/coletar")
-def coletar_noticias(db: Session = Depends(get_db)):
+async def coletar_noticias(db: Session = Depends(get_db)): # 👈 Adicione async aqui
     """Endpoint manual para coletar notícias das fontes RSS"""
     try:
-        noticias = coletar_todas_fontes()
+        noticias = await coletar_todas_fontes() # 👈 Adicione await aqui!
         
         if not noticias:
             return {"mensagem": "Nenhuma notícia nova encontrada."}
@@ -56,7 +56,7 @@ def coletar_noticias(db: Session = Depends(get_db)):
                     categoria=item["categoria"],
                     fonte=item["fonte"],
                     link=item["link"],
-                    imagem=item.get("imagem")  # 👈 SALVA A IMAGEM
+                    imagem=item.get("imagem")
                 )
                 db.add(nova)
                 contador += 1
