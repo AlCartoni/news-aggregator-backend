@@ -88,7 +88,7 @@ def classificar_categoria(titulo: str, resumo: str, categoria_padrao: str = "tec
 # ============================================================
 # EXTRAÇÃO DE IMAGEM & LIMPEZA ROBUSTA COM BEAUTIFULSOUP
 # ============================================================
-def extrair_imagem(entry, client: httpx.AsyncClient = None) -> Optional[str]:
+async def extrair_imagem(entry, client: httpx.AsyncClient = None) -> Optional[str]:
     """Extrai URLs de imagem de forma robusta a partir dos metadados RSS e tags HTML."""
     try:
         # 1. Media Thumbnail
