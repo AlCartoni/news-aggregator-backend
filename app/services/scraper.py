@@ -88,7 +88,7 @@ def classificar_categoria(titulo: str, resumo: str, categoria_padrao: str = "tec
 # ============================================================
 # EXTRAÇÃO DE IMAGEM & LIMPEZA ROBUSTA COM BEAUTIFULSOUP
 # ============================================================
-def extrair_imagem(entry) -> Optional[str]:
+def extrair_imagem(entry, client: httpx.AsyncClient = None) -> Optional[str]:
     """Extrai URLs de imagem de forma robusta a partir dos metadados RSS e tags HTML."""
     try:
         # 1. Media Thumbnail
@@ -126,6 +126,24 @@ def extrair_imagem(entry) -> Optional[str]:
                     img = soup.find("img")
                     if img and img.get("src"):
                         return img["src"]
+                        
+        # 6. Fallback: Busca Open Graph e Twitter Card diretamente da página (requisição assíncrona)
+        if client and hasattr(entry, 'link') and entry.link:
+            try:
+                # Usa um timeout menor para não travar a coleta caso o site seja lento
+                resp = await client.get(entry.link, timeout=4.0)
+                if resp.status_code == 200:
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                    # Tenta og:image
+                    meta_img = soup.find("meta", property="og:image")
+                    if meta_img and meta_img.get("content"):
+                        return meta_img["content"]
+                    # Tenta twitter:image
+                    meta_twitter = soup.find("meta", attrs={"name": "twitter:image"})
+                    if meta_twitter and meta_twitter.get("content"):
+                        return meta_twitter["content"]
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -189,7 +207,7 @@ async def coletar_rss(fonte: Dict, client: httpx.AsyncClient) -> List[Dict]:
             if not resumo or resumo == "Sem resumo disponível.":
                 resumo = f"Confira a materia completa sobre: {titulo}."
 
-            imagem = extrair_imagem(entry)
+            imagem = await extrair_imagem(entry, client)
             categoria = classificar_categoria(titulo, resumo, fonte.get("categoria", "tecnologia"))
 
             noticias.append({
