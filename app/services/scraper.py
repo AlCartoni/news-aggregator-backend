@@ -130,8 +130,8 @@ async def extrair_imagem(entry, client: httpx.AsyncClient = None) -> Optional[st
         # 6. Fallback: Busca Open Graph e Twitter Card diretamente da página (requisição assíncrona)
         if client and hasattr(entry, 'link') and entry.link:
             try:
-                # Usa um timeout menor para não travar a coleta caso o site seja lento
-                resp = await client.get(entry.link, timeout=4.0)
+                # Usa um timeout menor para não travar a coleta caso o site seja lento (evitando 502 Timeout no Railway)
+                resp = await client.get(entry.link, timeout=1.5)
                 if resp.status_code == 200:
                     soup = BeautifulSoup(resp.text, "html.parser")
                     # Tenta og:image
