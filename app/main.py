@@ -31,4 +31,4 @@ def root():
 @app.on_event("startup")
 def startup():
     Base.metadata.create_all(bind=engine)
-    print("✅ Banco de dados inicializado com sucesso!")
+    print("[STARTUP] Banco de dados inicializado com sucesso!")

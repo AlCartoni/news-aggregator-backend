@@ -1,19 +1,21 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, HttpUrl
 from datetime import datetime
+from typing import Optional
 
 class NoticiaBase(BaseModel):
     titulo: str
-    resumo: str
+    resumo: Optional[str] = None
     categoria: str
     fonte: str
-    link: str | None = None
-    imagem: str | None = None  # 👈 NOVO CAMPO
+    link: Optional[str] = None
+    imagem: Optional[str] = None
 
 class NoticiaCreate(NoticiaBase):
     pass
 
 class NoticiaResponse(NoticiaBase):
     id: int
+    data_publicacao: Optional[datetime] = None
     criado_em: datetime
 
     class Config:
