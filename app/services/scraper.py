@@ -1,13 +1,14 @@
-import feedparser
+import os
 import re
 import asyncio
 import httpx
+import feedparser
+from bs4 import BeautifulSoup
 from datetime import datetime
-from typing import List, Dict
+from typing import List, Dict, Optional
 from sqlalchemy.orm import Session
 
-# Importe o modelo de Notícia (ajuste o caminho se necessário)
-from app.models import Noticia 
+from app.models import Noticia
 
 # ============================================================
 # FONTES RSS - APENAS BRASILEIRAS (TECH E GAMES)
@@ -40,178 +41,221 @@ FONTES = [
 ]
 
 # ============================================================
-# FILTRO INTELIGENTE DE CATEGORIA
+# FILTRO DE CATEGORIAS (HEURÍSTICA & SUPORTE GEMINI AI)
 # ============================================================
-
 PALAVRAS_CHAVE = {
-    "games": ["jogo", "jogos", "game", "games", "gamer", "playstation", "xbox", "nintendo", "switch", "pc gamer", "steam", "epic games", "lançamento", "console", "playstation 5", "ps5", "xbox series", "gameplay", "rpg", "fps", "battle royale", "mmorpg", "moba", "indie"],
-    "hardware": ["placa de vídeo", "gpu", "rtx", "gtx", "processador", "cpu", "ryzen", "intel", "core i", "amd", "memória ram", "ssd", "nvme", "placa-mãe", "fonte", "cooler", "water cooler", "gabinete", "monitor", "periférico", "mouse", "teclado", "headset"],
-    "software": ["app", "aplicativo", "software", "programa", "sistema operacional", "windows", "linux", "macos", "ios", "android", "atualização", "versão", "beta", "download", "instalação", "bug", "patch", "segurança", "antivírus", "navegador", "browser"],
-    "inovacao": ["inovação", "startup", "inteligência artificial", "ia", "machine learning", "robótica", "drones", "carro elétrico", "energia renovável", "biotecnologia", "blockchain", "metaverso", "realidade virtual", "realidade aumentada", "internet das coisas", "iot"]
+    "games": [
+        "jogo", "jogos", "game", "games", "gamer", "playstation", "xbox", "nintendo",
+        "switch", "pc gamer", "steam", "epic games", "lançamento", "console",
+        "playstation 5", "ps5", "ps4", "xbox series", "gameplay", "rpg", "fps",
+        "battle royale", "mmorpg", "moba", "indie", "gta", "zelda", "pokemon"
+    ],
+    "hardware": [
+        "placa de vídeo", "gpu", "rtx", "gtx", "processador", "cpu", "ryzen",
+        "intel", "core i", "amd", "memória ram", "ssd", "nvme", "placa-mãe",
+        "fonte", "cooler", "water cooler", "gabinete", "monitor", "periférico",
+        "mouse", "teclado", "headset", "ddr4", "ddr5"
+    ],
+    "software": [
+        "app", "aplicativo", "software", "programa", "sistema operacional",
+        "windows", "linux", "macos", "ios", "android", "atualização", "versão",
+        "beta", "download", "instalação", "bug", "patch", "segurança", "antivírus",
+        "navegador", "browser", "chrome", "firefox", "chatgpt", "api", "código"
+    ],
+    "inovacao": [
+        "inovação", "startup", "inteligência artificial", "ia", "ai", "machine learning",
+        "robótica", "drones", "carro elétrico", "energia renovável", "biotecnologia",
+        "blockchain", "metaverso", "realidade virtual", "realidade aumentada",
+        "internet das coisas", "iot", "computação quântica", "espacial", "nasa", "spacex"
+    ]
 }
 
-def classificar_categoria(titulo: str, resumo: str) -> str:
-    texto = (titulo + " " + resumo).lower()
-    contagem = {categoria: 0 for categoria in PALAVRAS_CHAVE}
+def classificar_categoria(titulo: str, resumo: str, categoria_padrao: str = "tecnologia") -> str:
+    """Classifica a categoria baseando-se em contagem de palavras-chave."""
+    texto = f"{titulo} {resumo}".lower()
+    contagem = {cat: 0 for cat in PALAVRAS_CHAVE}
     
     for categoria, palavras in PALAVRAS_CHAVE.items():
         for palavra in palavras:
-            if palavra in texto:
+            if re.search(r'\b' + re.escape(palavra) + r'\b', texto):
                 contagem[categoria] += 1
-                
-    for categoria, count in contagem.items():
-        if count >= 2:
-            return categoria
-            
-    if max(contagem.values()) > 0:
-        return max(contagem, key=contagem.get)
+
+    melhor_categoria = max(contagem, key=contagem.get)
+    if contagem[melhor_categoria] > 0:
+        return melhor_categoria
         
-    return "tecnologia"
+    return categoria_padrao if categoria_padrao in PALAVRAS_CHAVE else "tecnologia"
 
 # ============================================================
-# EXTRAIR IMAGEM E LIMPEZA
+# EXTRAÇÃO DE IMAGEM & LIMPEZA ROBUSTA COM BEAUTIFULSOUP
 # ============================================================
-
-def extrair_imagem(entry) -> str | None:
+def extrair_imagem(entry) -> Optional[str]:
+    """Extrai URLs de imagem de forma robusta a partir dos metadados RSS e tags HTML."""
+    # 1. Media Thumbnail
     if hasattr(entry, 'media_thumbnail') and entry.media_thumbnail:
-        return entry.media_thumbnail[0]['url']
+        url = entry.media_thumbnail[0].get('url')
+        if url: return url
+
+    # 2. Media Content
+    if hasattr(entry, 'media_content') and entry.media_content:
+        for media in entry.media_content:
+            url = media.get('url')
+            if url: return url
+
+    # 3. Enclosures
     if hasattr(entry, 'enclosures') and entry.enclosures:
         for enc in entry.enclosures:
-            if enc.type and enc.type.startswith('image/'):
-                return enc.href
-    if hasattr(entry, 'summary'):
-        img_match = re.search(r'<img[^>]+src="([^">]+)"', entry.summary)
-        if img_match:
-            return img_match.group(1)
-    if hasattr(entry, 'content'):
-        for content in entry.content:
-            if content.type and content.type.startswith('text/html'):
-                img_match = re.search(r'<img[^>]+src="([^">]+)"', content.value)
-                if img_match:
-                    return img_match.group(1)
+            enc_type = getattr(enc, 'type', '') or ''
+            if enc_type.startswith('image/'):
+                return enc.href or getattr(enc, 'url', None)
+
+    # 4. Busca em tags HTML do resumo (summary / description) com BeautifulSoup
+    raw_html = entry.get("summary") or entry.get("description") or ""
+    if raw_html:
+        soup = BeautifulSoup(raw_html, "html.parser")
+        img = soup.find("img")
+        if img and img.get("src"):
+            return img["src"]
+
+    # 5. Busca em entry.content
+    if hasattr(entry, 'content') and entry.content:
+        for item in entry.content:
+            content_val = item.get('value', '')
+            if content_val:
+                soup = BeautifulSoup(content_val, "html.parser")
+                img = soup.find("img")
+                if img and img.get("src"):
+                    return img["src"]
+
     return None
 
 def limpar_html(texto: str) -> str:
-    if not texto: return "Sem resumo disponível."
-    texto = re.sub(r'<[^>]+>', ' ', texto)
-    texto = re.sub(r'\s+', ' ', texto)
-    texto = texto.strip()
-    texto = re.sub(r'(O post |Leia mais|Continue lendo|Ver mais|Leia a matéria completa).*?$', '', texto)
-    return texto
+    """Remove tags HTML, entidades e textos comuns de rodapé de feed usando BeautifulSoup."""
+    if not texto:
+        return "Sem resumo disponível."
+
+    soup = BeautifulSoup(texto, "html.parser")
+    for script_or_style in soup(["script", "style"]):
+        script_or_style.decompose()
+
+    texto_puro = soup.get_text(separator=" ")
+    texto_puro = re.sub(r'\s+', ' ', texto_puro).strip()
+    
+    # Remove jargões comuns de fim de feed
+    texto_puro = re.sub(r'(O post |Leia mais|Continue lendo|Ver mais|Leia a matéria completa|Confira na íntegra).*?$', '', texto_puro, flags=re.IGNORECASE).strip()
+    
+    return texto_puro or "Sem resumo disponível."
 
 def gerar_resumo(texto: str, max_caracteres: int = 280) -> str:
-    if not texto or texto == "Sem resumo disponível.": return "Sem resumo disponível."
+    """Limita e formata o resumo elegantemente sem cortar palavras ao meio."""
+    if not texto or texto == "Sem resumo disponível.":
+        return "Sem resumo disponível."
+        
     if len(texto) > max_caracteres:
         corte = texto[:max_caracteres].rfind(' ')
-        if corte > 0: return texto[:corte] + "..."
+        if corte > 0:
+            return texto[:corte].rstrip(' ,;.') + "..."
         return texto[:max_caracteres] + "..."
     return texto
 
 # ============================================================
-# COLETA ASSÍNCRONA (OTIMIZADA)
+# COLETA ASSÍNCRONA OTIMIZADA
 # ============================================================
-
 async def coletar_rss(fonte: Dict, client: httpx.AsyncClient) -> List[Dict]:
-    """Baixa e processa uma fonte RSS de forma assíncrona para não travar a aplicação."""
+    """Baixa e processa uma fonte RSS de forma assíncrona com timeout e headers seguros."""
     try:
-        # Baixa o feed via HTTPX com timeout de 10 segundos
-        response = await client.get(fonte["url"], timeout=10.0)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 TechNewsBot/1.0"
+        }
+        response = await client.get(fonte["url"], headers=headers, timeout=12.0)
         response.raise_for_status()
-        
-        # O feedparser processa o texto retornado
+
         feed = feedparser.parse(response.text)
         noticias = []
-        
-        for entry in feed.entries[:8]:
+
+        for entry in feed.entries[:10]:
+            titulo = getattr(entry, 'title', '').strip()
+            link = getattr(entry, 'link', '').strip()
+            if not titulo or not link:
+                continue
+
             raw_summary = entry.get("summary") or entry.get("description") or ""
             texto_limpo = limpar_html(raw_summary)
             resumo = gerar_resumo(texto_limpo, 280)
-            
+
             if not resumo or resumo == "Sem resumo disponível.":
-                resumo = f"Notícia sobre {entry.title[:100]}..."
-                
+                resumo = f"Confira a matéria completa sobre: {titulo}."
+
             imagem = extrair_imagem(entry)
-            categoria_corrigida = classificar_categoria(entry.title, resumo)
-            
+            categoria = classificar_categoria(titulo, resumo, fonte.get("categoria", "tecnologia"))
+
             noticias.append({
-                "titulo": entry.title,
+                "titulo": titulo,
                 "resumo": resumo,
-                "link": entry.link,
+                "link": link,
                 "fonte": fonte["nome"],
-                "categoria": categoria_corrigida,
+                "categoria": categoria,
                 "imagem": imagem,
-                "data_publicacao": datetime.now() # Salvando como objeto datetime para o banco
+                "data_publicacao": datetime.utcnow()
             })
         return noticias
     except Exception as e:
-        print(f"❌ Erro ao coletar {fonte['nome']}: {e}")
+        print(f"❌ Erro ao coletar feed {fonte['nome']}: {e}")
         return []
 
 async def coletar_todas_fontes() -> List[Dict]:
-    """Orquestra a coleta de todas as fontes simultaneamente."""
+    """Orquestra a coleta de todas as fontes RSS simultaneamente em paralelo."""
     todas = []
-    print(f"🎮 Coletando notícias de {len(FONTES)} fontes BR em paralelo...")
-    
-    # Abre uma sessão HTTP assíncrona única para todas as requisições
-    async with httpx.AsyncClient(follow_redirects=True) as client:
-        # Cria as tarefas para rodarem ao mesmo tempo
+    print(f"🚀 Coletando notícias de {len(FONTES)} fontes simultaneamente...")
+
+    limits = httpx.Limits(max_keepalive_connections=10, max_connections=20)
+    async with httpx.AsyncClient(follow_redirects=True, limits=limits) as client:
         tarefas = [coletar_rss(fonte, client) for fonte in FONTES]
-        
-        # Aguarda todas terminarem
         resultados = await asyncio.gather(*tarefas, return_exceptions=True)
-        
+
         for res in resultados:
             if isinstance(res, list):
                 todas.extend(res)
-                
-    print(f"✅ Total coletado na web: {len(todas)} notícias")
+
+    print(f"✅ Total de {len(todas)} notícias extraídas das fontes RSS.")
     return todas
 
 # ============================================================
-# SALVAR NO BANCO DE DADOS (COM PROTEÇÃO DE DUPLICATAS)
+# SALVAR NO BANCO DE DADOS (INSERÇÃO EM LOTE EFICIENTE)
 # ============================================================
+def salvar_noticias_coletadas(db: Session, noticias_coletadas: List[Dict]) -> int:
+    """Verifica duplicatas em lote e insere apenas notícias novas eficientemente."""
+    if not noticias_coletadas:
+        return 0
 
-def salvar_noticias_coletadas(db: Session, noticias_coletadas: list[dict]) -> int:
-    """Verifica duplicatas e salva apenas as notícias novas."""
-    quantidade_novas = 0
+    # 1. Extrai todos os links únicos coletados
+    links = [n["link"] for n in noticias_coletadas if n.get("link")]
+    
+    # 2. Busca todos os links já cadastrados no banco com uma única consulta SQL
+    existentes = db.query(Noticia.link).filter(Noticia.link.in_(links)).all()
+    links_existentes = {e[0] for e in existentes}
+
+    # 3. Filtra apenas as notícias que ainda não existem
+    novas_instancias = []
+    links_vistos_neste_lote = set()
 
     for dados in noticias_coletadas:
-        # Verifica se o link já existe no banco
-        existente = db.query(Noticia).filter(Noticia.link == dados["link"]).first()
-
-        if not existente:
-            nova_noticia = Noticia(
+        link = dados.get("link")
+        if link and link not in links_existentes and link not in links_vistos_neste_lote:
+            links_vistos_neste_lote.add(link)
+            novas_instancias.append(Noticia(
                 titulo=dados.get("titulo"),
                 resumo=dados.get("resumo"),
                 categoria=dados.get("categoria"),
                 fonte=dados.get("fonte"),
-                link=dados.get("link"),
+                link=link,
                 imagem=dados.get("imagem"),
-                data_publicacao=dados.get("data_publicacao")
-            )
-            db.add(nova_noticia)
-            quantidade_novas += 1
+                data_publicacao=dados.get("data_publicacao", datetime.utcnow())
+            ))
 
-    # Faz um único commit no final (muito mais performático)
-    if quantidade_novas > 0:
+    # 4. Salva em lote
+    if novas_instancias:
+        db.bulk_save_objects(novas_instancias)
         db.commit()
 
-    return quantidade_novas
-
-# ============================================================
-# TESTE MANUAL
-# ============================================================
-if __name__ == "__main__":
-    print("=" * 50)
-    print("🎮 TECH HUB BR - COLETOR DE NOTÍCIAS (ASYNC)")
-    print("=" * 50)
-    
-    # Como agora é assíncrono, precisamos rodar com asyncio.run
-    noticias = asyncio.run(coletar_todas_fontes())
-    
-    print("\n📋 ÚLTIMAS 5 NOTÍCIAS COLETADAS:")
-    for i, n in enumerate(noticias[:5], 1):
-        print(f"  {i}. [{n['categoria'].upper()}] {n['titulo'][:60]}...")
-        print(f"     Fonte: {n['fonte']}")
-        print(f"     Imagem: {'Sim' if n['imagem'] else 'Não'}")
-        print()
+    return len(novas_instancias)

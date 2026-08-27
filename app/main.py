@@ -2,26 +2,31 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.routers import noticias
 from app.database import engine, Base
+from app.config import Config
 
-app = FastAPI(title="NewsAI API", version="1.0.0")
+app = FastAPI(title="NewsAI API", version="1.1.0")
 
-# 🔥 CORS CORRETO - COM TODAS AS PORTAS E VERCEL
+# Configuração segura e dinâmica de CORS
+origins = [o.strip() for o in Config.CORS_ORIGINS.split(",") if o.strip()]
+if not origins:
+    origins = ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # O asterisco libera geral!
+    allow_origins=["*"] if "*" in origins else origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Rotas
+# Rotas da API
 app.include_router(noticias.router, prefix="/api", tags=["noticias"])
 
 @app.get("/")
 def root():
-    return {"message": "NewsAI API rodando!", "status": "online"}
+    return {"message": "TechNews API online e operacional!", "status": "healthy"}
 
 @app.on_event("startup")
 def startup():
     Base.metadata.create_all(bind=engine)
-    print("✅ Banco de dados criado/verificado")
+    print("✅ Banco de dados inicializado com sucesso!")
