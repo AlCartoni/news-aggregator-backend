@@ -16,7 +16,7 @@ from app.models import Noticia
 FONTES = [
     # 🎮 GAMES (BRASIL)
     {"nome": "IGN Brasil", "url": "https://br.ign.com/feed", "categoria": "games"},
-    {"nome": "The Enemy", "url": "https://www.theenemy.com.br/feed", "categoria": "games"},
+    {"nome": "The Enemy", "url": "https://theenemy.com.br/feed", "categoria": "games"},
     {"nome": "GameVicio", "url": "https://www.gamevicio.com.br/feed/", "categoria": "games"},
     {"nome": "Nintendo Blast", "url": "https://nintendoblast.com.br/feed/", "categoria": "games"},
     
@@ -41,7 +41,7 @@ FONTES = [
 ]
 
 # ============================================================
-# FILTRO DE CATEGORIAS (HEURÍSTICA & SUPORTE GEMINI AI)
+# FILTRO DE CATEGORIAS
 # ============================================================
 PALAVRAS_CHAVE = {
     "games": [
@@ -91,41 +91,44 @@ def classificar_categoria(titulo: str, resumo: str, categoria_padrao: str = "tec
 # ============================================================
 def extrair_imagem(entry) -> Optional[str]:
     """Extrai URLs de imagem de forma robusta a partir dos metadados RSS e tags HTML."""
-    # 1. Media Thumbnail
-    if hasattr(entry, 'media_thumbnail') and entry.media_thumbnail:
-        url = entry.media_thumbnail[0].get('url')
-        if url: return url
-
-    # 2. Media Content
-    if hasattr(entry, 'media_content') and entry.media_content:
-        for media in entry.media_content:
-            url = media.get('url')
+    try:
+        # 1. Media Thumbnail
+        if hasattr(entry, 'media_thumbnail') and entry.media_thumbnail:
+            url = entry.media_thumbnail[0].get('url')
             if url: return url
 
-    # 3. Enclosures
-    if hasattr(entry, 'enclosures') and entry.enclosures:
-        for enc in entry.enclosures:
-            enc_type = getattr(enc, 'type', '') or ''
-            if enc_type.startswith('image/'):
-                return enc.href or getattr(enc, 'url', None)
+        # 2. Media Content
+        if hasattr(entry, 'media_content') and entry.media_content:
+            for media in entry.media_content:
+                url = media.get('url')
+                if url: return url
 
-    # 4. Busca em tags HTML do resumo (summary / description) com BeautifulSoup
-    raw_html = entry.get("summary") or entry.get("description") or ""
-    if raw_html:
-        soup = BeautifulSoup(raw_html, "html.parser")
-        img = soup.find("img")
-        if img and img.get("src"):
-            return img["src"]
+        # 3. Enclosures
+        if hasattr(entry, 'enclosures') and entry.enclosures:
+            for enc in entry.enclosures:
+                enc_type = getattr(enc, 'type', '') or ''
+                if enc_type.startswith('image/'):
+                    return enc.href or getattr(enc, 'url', None)
 
-    # 5. Busca em entry.content
-    if hasattr(entry, 'content') and entry.content:
-        for item in entry.content:
-            content_val = item.get('value', '')
-            if content_val:
-                soup = BeautifulSoup(content_val, "html.parser")
-                img = soup.find("img")
-                if img and img.get("src"):
-                    return img["src"]
+        # 4. Busca em tags HTML do resumo (summary / description) com BeautifulSoup
+        raw_html = entry.get("summary") or entry.get("description") or ""
+        if raw_html:
+            soup = BeautifulSoup(raw_html, "html.parser")
+            img = soup.find("img")
+            if img and img.get("src"):
+                return img["src"]
+
+        # 5. Busca em entry.content
+        if hasattr(entry, 'content') and entry.content:
+            for item in entry.content:
+                content_val = item.get('value', '')
+                if content_val:
+                    soup = BeautifulSoup(content_val, "html.parser")
+                    img = soup.find("img")
+                    if img and img.get("src"):
+                        return img["src"]
+    except Exception:
+        pass
 
     return None
 
@@ -134,17 +137,17 @@ def limpar_html(texto: str) -> str:
     if not texto:
         return "Sem resumo disponível."
 
-    soup = BeautifulSoup(texto, "html.parser")
-    for script_or_style in soup(["script", "style"]):
-        script_or_style.decompose()
+    try:
+        soup = BeautifulSoup(texto, "html.parser")
+        for script_or_style in soup(["script", "style"]):
+            script_or_style.decompose()
 
-    texto_puro = soup.get_text(separator=" ")
-    texto_puro = re.sub(r'\s+', ' ', texto_puro).strip()
-    
-    # Remove jargões comuns de fim de feed
-    texto_puro = re.sub(r'(O post |Leia mais|Continue lendo|Ver mais|Leia a matéria completa|Confira na íntegra).*?$', '', texto_puro, flags=re.IGNORECASE).strip()
-    
-    return texto_puro or "Sem resumo disponível."
+        texto_puro = soup.get_text(separator=" ")
+        texto_puro = re.sub(r'\s+', ' ', texto_puro).strip()
+        texto_puro = re.sub(r'(O post |Leia mais|Continue lendo|Ver mais|Leia a matéria completa|Confira na íntegra).*?$', '', texto_puro, flags=re.IGNORECASE).strip()
+        return texto_puro or "Sem resumo disponível."
+    except Exception:
+        return re.sub(r'<[^>]+>', ' ', texto).strip() or "Sem resumo disponível."
 
 def gerar_resumo(texto: str, max_caracteres: int = 280) -> str:
     """Limita e formata o resumo elegantemente sem cortar palavras ao meio."""
@@ -167,13 +170,14 @@ async def coletar_rss(fonte: Dict, client: httpx.AsyncClient) -> List[Dict]:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 TechNewsBot/1.0"
         }
-        response = await client.get(fonte["url"], headers=headers, timeout=12.0)
-        response.raise_for_status()
+        response = await client.get(fonte["url"], headers=headers, timeout=8.0)
+        if response.status_code != 200:
+            return []
 
         feed = feedparser.parse(response.text)
         noticias = []
 
-        for entry in feed.entries[:10]:
+        for entry in feed.entries[:8]:
             titulo = getattr(entry, 'title', '').strip()
             link = getattr(entry, 'link', '').strip()
             if not titulo or not link:
@@ -184,7 +188,7 @@ async def coletar_rss(fonte: Dict, client: httpx.AsyncClient) -> List[Dict]:
             resumo = gerar_resumo(texto_limpo, 280)
 
             if not resumo or resumo == "Sem resumo disponível.":
-                resumo = f"Confira a matéria completa sobre: {titulo}."
+                resumo = f"Confira a materia completa sobre: {titulo}."
 
             imagem = extrair_imagem(entry)
             categoria = classificar_categoria(titulo, resumo, fonte.get("categoria", "tecnologia"))
@@ -200,16 +204,16 @@ async def coletar_rss(fonte: Dict, client: httpx.AsyncClient) -> List[Dict]:
             })
         return noticias
     except Exception as e:
-        print(f"❌ Erro ao coletar feed {fonte['nome']}: {e}")
+        print(f"[SCRAPER ERROR] Erro na fonte {fonte['nome']}: {str(e)}")
         return []
 
 async def coletar_todas_fontes() -> List[Dict]:
     """Orquestra a coleta de todas as fontes RSS simultaneamente em paralelo."""
     todas = []
-    print(f"🚀 Coletando notícias de {len(FONTES)} fontes simultaneamente...")
+    print(f"[SCRAPER] Coletando noticias de {len(FONTES)} fontes simultaneamente...")
 
     limits = httpx.Limits(max_keepalive_connections=10, max_connections=20)
-    async with httpx.AsyncClient(follow_redirects=True, limits=limits) as client:
+    async with httpx.AsyncClient(verify=False, follow_redirects=True, limits=limits) as client:
         tarefas = [coletar_rss(fonte, client) for fonte in FONTES]
         resultados = await asyncio.gather(*tarefas, return_exceptions=True)
 
@@ -217,7 +221,7 @@ async def coletar_todas_fontes() -> List[Dict]:
             if isinstance(res, list):
                 todas.extend(res)
 
-    print(f"✅ Total de {len(todas)} notícias extraídas das fontes RSS.")
+    print(f"[SCRAPER] Total de {len(todas)} noticias extraidas com sucesso.")
     return todas
 
 # ============================================================
@@ -228,34 +232,39 @@ def salvar_noticias_coletadas(db: Session, noticias_coletadas: List[Dict]) -> in
     if not noticias_coletadas:
         return 0
 
-    # 1. Extrai todos os links únicos coletados
-    links = [n["link"] for n in noticias_coletadas if n.get("link")]
-    
-    # 2. Busca todos os links já cadastrados no banco com uma única consulta SQL
-    existentes = db.query(Noticia.link).filter(Noticia.link.in_(links)).all()
-    links_existentes = {e[0] for e in existentes}
+    try:
+        # 1. Extrai todos os links únicos coletados
+        links = [n["link"] for n in noticias_coletadas if n.get("link")]
+        
+        # 2. Busca todos os links já cadastrados no banco com uma única consulta SQL
+        existentes = db.query(Noticia.link).filter(Noticia.link.in_(links)).all()
+        links_existentes = {e[0] for e in existentes}
 
-    # 3. Filtra apenas as notícias que ainda não existem
-    novas_instancias = []
-    links_vistos_neste_lote = set()
+        # 3. Filtra apenas as notícias que ainda não existem
+        novas_instancias = []
+        links_vistos_neste_lote = set()
 
-    for dados in noticias_coletadas:
-        link = dados.get("link")
-        if link and link not in links_existentes and link not in links_vistos_neste_lote:
-            links_vistos_neste_lote.add(link)
-            novas_instancias.append(Noticia(
-                titulo=dados.get("titulo"),
-                resumo=dados.get("resumo"),
-                categoria=dados.get("categoria"),
-                fonte=dados.get("fonte"),
-                link=link,
-                imagem=dados.get("imagem"),
-                data_publicacao=dados.get("data_publicacao", datetime.utcnow())
-            ))
+        for dados in noticias_coletadas:
+            link = dados.get("link")
+            if link and link not in links_existentes and link not in links_vistos_neste_lote:
+                links_vistos_neste_lote.add(link)
+                novas_instancias.append(Noticia(
+                    titulo=dados.get("titulo"),
+                    resumo=dados.get("resumo"),
+                    categoria=dados.get("categoria"),
+                    fonte=dados.get("fonte"),
+                    link=link,
+                    imagem=dados.get("imagem"),
+                    data_publicacao=dados.get("data_publicacao", datetime.utcnow())
+                ))
 
-    # 4. Salva em lote
-    if novas_instancias:
-        db.bulk_save_objects(novas_instancias)
-        db.commit()
+        # 4. Salva em lote
+        if novas_instancias:
+            db.bulk_save_objects(novas_instancias)
+            db.commit()
 
-    return len(novas_instancias)
+        return len(novas_instancias)
+    except Exception as e:
+        db.rollback()
+        print(f"[DB ERROR] Erro ao salvar noticias: {e}")
+        return 0
