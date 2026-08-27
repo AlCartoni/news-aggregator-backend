@@ -181,6 +181,33 @@ def gerar_resumo(texto: str, max_caracteres: int = 280) -> str:
 # ============================================================
 # COLETA ASSÍNCRONA OTIMIZADA
 # ============================================================
+async def processar_noticia(entry, fonte: Dict, client: httpx.AsyncClient) -> Optional[Dict]:
+    """Processa uma única notícia (título, resumo, imagem) de forma assíncrona."""
+    titulo = getattr(entry, 'title', '').strip()
+    link = getattr(entry, 'link', '').strip()
+    if not titulo or not link:
+        return None
+
+    raw_summary = entry.get("summary") or entry.get("description") or ""
+    texto_limpo = limpar_html(raw_summary)
+    resumo = gerar_resumo(texto_limpo, 280)
+
+    if not resumo or resumo == "Sem resumo disponível.":
+        resumo = f"Confira a materia completa sobre: {titulo}."
+
+    imagem = await extrair_imagem(entry, client)
+    categoria = classificar_categoria(titulo, resumo, fonte.get("categoria", "tecnologia"))
+
+    return {
+        "titulo": titulo,
+        "resumo": resumo,
+        "link": link,
+        "fonte": fonte["nome"],
+        "categoria": categoria,
+        "imagem": imagem,
+        "data_publicacao": datetime.utcnow()
+    }
+
 async def coletar_rss(fonte: Dict, client: httpx.AsyncClient) -> List[Dict]:
     """Baixa e processa uma fonte RSS de forma assíncrona com timeout e headers seguros."""
     try:
@@ -192,33 +219,16 @@ async def coletar_rss(fonte: Dict, client: httpx.AsyncClient) -> List[Dict]:
             return []
 
         feed = feedparser.parse(response.text)
+        
+        # Processa as 8 primeiras notícias da fonte simultaneamente (em paralelo)
+        tarefas_itens = [processar_noticia(entry, fonte, client) for entry in feed.entries[:8]]
+        resultados_itens = await asyncio.gather(*tarefas_itens, return_exceptions=True)
+
         noticias = []
-
-        for entry in feed.entries[:8]:
-            titulo = getattr(entry, 'title', '').strip()
-            link = getattr(entry, 'link', '').strip()
-            if not titulo or not link:
-                continue
-
-            raw_summary = entry.get("summary") or entry.get("description") or ""
-            texto_limpo = limpar_html(raw_summary)
-            resumo = gerar_resumo(texto_limpo, 280)
-
-            if not resumo or resumo == "Sem resumo disponível.":
-                resumo = f"Confira a materia completa sobre: {titulo}."
-
-            imagem = await extrair_imagem(entry, client)
-            categoria = classificar_categoria(titulo, resumo, fonte.get("categoria", "tecnologia"))
-
-            noticias.append({
-                "titulo": titulo,
-                "resumo": resumo,
-                "link": link,
-                "fonte": fonte["nome"],
-                "categoria": categoria,
-                "imagem": imagem,
-                "data_publicacao": datetime.utcnow()
-            })
+        for res in resultados_itens:
+            if isinstance(res, dict) and res is not None:
+                noticias.append(res)
+                
         return noticias
     except Exception as e:
         print(f"[SCRAPER ERROR] Erro na fonte {fonte['nome']}: {str(e)}")
